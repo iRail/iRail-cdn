@@ -135,7 +135,7 @@ export async function buildEnrichment({ gtfsDir, releaseDir, releaseId, sourceId
     if (station && station.source !== 'gtfs') matched.add(stationIri);
     const neutral = (alternative) => (station ? alternative ?? station.name : null);
     stopRows.push({
-      stopIdx, stopId: stop.stop_id, regionIdx: null,
+      stopIdx, stopId: stop.irail_original_stop_id || stop.stop_id, regionIdx: null,
       stationIri,
       stationId: hafas ? `00${hafas}` : null, hafasId: hafas,
       nameNl: neutral(station?.alternativeNl) ?? localized('nl', stop), nameFr: neutral(station?.alternativeFr) ?? localized('fr', stop),
@@ -159,7 +159,7 @@ export async function buildEnrichment({ gtfsDir, releaseDir, releaseId, sourceId
     if (!agency) throw new Error(`Unknown agency for route ${route.route_id}`);
     const agencyId = agency.agency_id || 'default';
     routeRows.push({
-      routeIdx, routeId: route.route_id, agencyId, product: route.route_short_name || null, iri: core.iri,
+      routeIdx, routeId: route.irail_original_route_id || route.route_id, agencyId: agency.irail_original_agency_id || agencyId, product: route.route_short_name || null, iri: core.iri,
       agencyIri: mint('agency', { agency: { ...agency, key: agencyId } }, [agencyId]),
     });
   }
@@ -173,7 +173,7 @@ export async function buildEnrichment({ gtfsDir, releaseDir, releaseId, sourceId
     const route = routeById.get(trip.route_id);
     const vehicleId = trip.trip_short_name ? `${route.route_short_name ?? ''}${trip.trip_short_name}` : null;
     tripRows.push({
-      tripIdx, tripId: trip.trip_id, vehicleIri: vehicleId ? mint('vehicle', { vehicle: { key: vehicleId }, routes: route, trips: trip }, [vehicleId]) : null,
+      tripIdx, tripId: trip.irail_original_trip_id || trip.trip_id, vehicleIri: vehicleId ? mint('vehicle', { vehicle: { key: vehicleId }, routes: route, trips: trip }, [vehicleId]) : null,
       shapeIdx: -1, geometryIdx: -1, directionId: small(trip.direction_id, 1), blockId: trip.block_id || null,
       wheelchairAccessible: small(trip.wheelchair_accessible, 2), bikesAllowed: small(trip.bikes_allowed, 2),
       iri: core.iri, routeIri: routesTable.get(core.routeIdx).iri,
@@ -195,7 +195,7 @@ export async function buildEnrichment({ gtfsDir, releaseDir, releaseId, sourceId
   }
   const headsigns = [...headsignRows.values()].sort((a, b) => (a.headsign < b.headsign ? -1 : 1));
 
-  const stopIdxById = new Map(stopRows.map((row) => [row.stopId, row.stopIdx]));
+  const stopIdxById = new Map(stopRows.map((row) => [row.hafasId, row.stopIdx]));
   const platformRows = (platforms ?? []).map((platform) => {
     const stopIdx = stopIdxById.get(platform.stationStopId);
     if (stopIdx === undefined) throw new Error(`Platform ${platform.stopId} has no station ${platform.stationStopId} in the release`);

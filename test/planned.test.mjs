@@ -3,11 +3,13 @@
 // No Worker, Wrangler, Cloudflare credential or upstream network access is used.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { tableFromIPC } from 'apache-arrow';
+import { parse } from 'csv-parse/sync';
+import { stringify } from 'csv-stringify/sync';
 import { earliestArrival, readTimetable } from '../examples/plan.mjs';
 import { assemblePages } from '../scripts/assemble-pages.mjs';
 import { buildSncb } from '../scripts/build-sncb.mjs';
@@ -28,10 +30,11 @@ const PROJECT = '/iRail-cdn';
 const stationsDir = path.join(root, 'fixtures', 'sncb', 'stations');
 const common = { converterDir, stationsDir, allowUnpinnedStations: true, startDate: '20261024', endDate: '20261111', regions: 1, allowModified: process.env.GTFS2LC_ALLOW_MODIFIED === '1' };
 
-async function stage(name, { prefix = PROJECT, today = '20261109', gtfs = 'fixtures/sncb/gtfs', ...extra } = {}) {
+async function stage(name, { prefix = PROJECT, today = '20261109', gtfs = 'fixtures/sncb/gtfs', prepare, ...extra } = {}) {
   const directory = path.join(work, name);
   await rm(directory, { recursive: true, force: true });
   await cp(path.join(root, gtfs), path.join(directory, 'gtfs'), { recursive: true }); // the converter normalizes its input in place
+  if (prepare) await prepare(path.join(directory, 'gtfs'));
   const result = await buildSncb({ ...common, prefix, today, realtime: false, gtfsDir: path.join(directory, 'gtfs'), stagingDir: path.join(directory, 'staging'), workDir: path.join(directory, 'work'), ...extra });
   return { ...result, staging: path.join(directory, 'staging'), directory };
 }
@@ -191,6 +194,41 @@ test('the curated stations source is optional, pinned and strictly parsed', { sk
   await writeFile(path.join(broken, 'stations.csv'), (await readFile(path.join(broken, 'stations.csv'), 'utf8')).replace('4.3,50.8', '4.3,north'));
   await assert.rejects(stage('broken', { stationsDir: broken }), /invalid latitude/);
   assert.equal(existsSync(path.join(work, 'broken', 'staging', 'manifest.jsonld')), false);
+});
+
+test('BMC namespaces and platform stop_times preserve the legacy core IRIs and retain raw aliases', { skip }, async () => {
+  const bmc = await stage('bmc', { prepare: async (directory) => {
+    for (const name of (await readdir(directory)).filter((name) => name.endsWith('.txt'))) {
+      const records = parse(await readFile(path.join(directory, name)), { columns: true, bom: true });
+      for (const row of records) {
+        // Model the upstream platform references, including the last stop of a trip.
+        if (name === 'stop_times.txt' && ['8899001', '8899002'].includes(row.stop_id)) row.stop_id += '_1';
+        for (const column of Object.keys(row)) {
+          const prefix = /^(?:(?:from|to)_)?trip_id$/.test(column) ? 'gt:' : /^(?:(?:from|to)_)?route_id$/.test(column) ? 'gr:'
+            : /^(?:(?:from|to)_)?stop_id$/.test(column) || column === 'parent_station' ? 'gs:' : column === 'service_id' ? 'gc:' : null;
+          if (prefix && row[column]) row[column] = `${prefix}nmbssncb:${row[column]}`;
+        }
+      }
+      if (records.length) await writeFile(path.join(directory, name), stringify(records, { header: true }));
+    }
+  } });
+  for (const table of ['stops', 'trips', 'routes', 'platforms']) {
+    const iris = async (release) => [...(await load(release.staging, releaseFile(release.releaseId, `${table}.arrow`))).getChild('iri').toArray()].sort();
+    assert.deepEqual(await iris(bmc), await iris(a), `${table} IRIs survive the source change`);
+  }
+  const connectionIris = async (release) => {
+    const manifest = await readJson(path.join(release.staging, 'manifest.jsonld'));
+    const iris = [];
+    for (const page of manifest.connections.pages) {
+      const table = await load(release.staging, page['@id'].slice(PROJECT.length + 1));
+      iris.push(...table.getChild('iri').toArray());
+    }
+    return iris.sort();
+  };
+  assert.deepEqual(await connectionIris(bmc), await connectionIris(a), 'dated connection IRIs survive platform remapping');
+  for (const [table, column, prefix] of [['stop-enrichment', 'stopId', 'gs:'], ['trip-enrichment', 'tripId', 'gt:'], ['route-enrichment', 'routeId', 'gr:'], ['platforms', 'stopId', 'gs:']]) {
+    assert.ok(rows(await load(bmc.staging, releaseFile(bmc.releaseId, `${table}.arrow`))).every((row) => row[column].startsWith(`${prefix}nmbssncb:`)), 'raw BMC identifiers are published as aliases');
+  }
 });
 
 test('the live GTFS-RT feed is linked from the manifest only when enabled, with a verified trip template', { skip }, async () => {

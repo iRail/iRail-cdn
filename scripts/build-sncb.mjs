@@ -16,6 +16,7 @@ import { buildEnrichment } from './lib/enrich.mjs';
 import { finalizeRelease, releaseSize } from './lib/release.mjs';
 import { readStations, verifyStations } from './lib/stations.mjs';
 import { reduceToStations } from './lib/stops.mjs';
+import { normalizeSncb } from './lib/normalize-sncb.mjs';
 import { addDays, brusselsDate, formatBytes, normalizePrefix, readJson, sha256File, walk } from './lib/util.mjs';
 import { validateRelease } from './validate-release.mjs';
 
@@ -124,6 +125,7 @@ export async function buildSncb(options) {
     archive = await extractArchive(file, gtfsDir);
     archive.sha256 = await sha256File(file);
   }
+  const normalization = await normalizeSncb(gtfsDir);
   // One stop per station in the core; platforms become the `platforms` extension (see scripts/lib/stops.mjs).
   const reduced = await reduceToStations(gtfsDir);
   const feed = await feedWindow(gtfsDir);
@@ -162,7 +164,7 @@ export async function buildSncb(options) {
       feed: { version: feed.version, publisher: feed.publisher, startDate: feed.start, endDate: feed.end },
       converter: { name: 'gtfs2lc', repository: pin.repository, ref: pin.ref, commit: converter.commit, version: converter.version, profile: pin.profile },
     }, ...(realtime ? [{
-      id: 'gtfs-rt', description: 'GTFS Realtime TripUpdates republished by iRail from the open Belgian Mobility feed (NMBS/SNCB, CC BY 4.0); latest snapshot only',
+      id: 'gtfs-rt', description: 'GTFS Realtime TripUpdates via Belgian Mobility (NMBS/SNCB, CC BY 4.0); BMC identifiers normalized to the iRail namespace; latest snapshot only',
       license: 'https://creativecommons.org/licenses/by/4.0/', feeds: realtime.map((feed) => feed['@id']),
     }] : []), ...(curated ? [{
       id: 'irail-stations', description: stationsPin.description, license: stationsPin.license,
@@ -179,6 +181,7 @@ export async function buildSncb(options) {
       realtime: realtime ? 'available' : 'unconfigured', compositions: 'unavailable', occupancy: 'unavailable', alerts: 'unavailable', stopStatus: 'unavailable', delaysCancellations: 'unavailable',
     },
     diagnostics: {
+      identityNormalization: { ...normalization, remappedStopTimes: reduced.remappedStopTimes },
       unsupportedGtfs: { frequencies, pathways },
       ...(inSeatTransfers ? { inSeatTransfers: { ...inSeatTransfers, rule: 'type-4 links derived by the converter from same-service-date block_id chains (same stop_id, gap within maxGapSeconds); the operator publishes no explicit in-seat rules. Splits and joins are not derived.' } } : {}),
       stopReduction: { stations: reduced.stations, droppedParents: reduced.dropped.parents, platforms: reduced.dropped.platforms, remappedTransfers: reduced.remappedTransfers },

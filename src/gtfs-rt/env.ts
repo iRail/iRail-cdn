@@ -6,4 +6,10 @@ export interface Env {
   /** Optional credential for token-protected mirrors; the open hafas feed needs none. */
   GTFS_RT_TOKEN?: string;
   GTFS_RT_TOKEN_HEADER?: string;
+  /** BMC TripUpdates, collected alongside the original HAFAS feed. Empty disables BMC collection. */
+  BMC_GTFS_RT_URL?: string;
+  BMC_GTFS_RT_TOKEN?: string;
+  /** Internal collection targets; production BMC paths are set by collectMinute. */
+  GTFS_RT_KEY?: string;
+  GTFS_RT_NORMALIZED_KEY?: string;
 }

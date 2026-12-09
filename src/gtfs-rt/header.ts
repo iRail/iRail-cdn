@@ -1,6 +1,5 @@
-// Minimal protobuf reader for the GTFS-RT FeedMessage envelope. The Worker stores the upstream bytes untouched, so it
-// only needs the header timestamp and a framing check: decoding the whole feed (hundreds of entities) would risk the
-// 10 ms CPU limit of the Workers free plan in a cold isolate.
+// Minimal protobuf reader for the GTFS-RT FeedMessage envelope. Raw snapshots stay untouched; this checks their
+// header timestamp and framing. The separate BMC companion performs a targeted identifier rewrite.
 
 export interface FeedHeader {
   /** `gtfs_realtime_version`, e.g. "1.0" or "2.0". */

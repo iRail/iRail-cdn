@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { parse } from 'csv-parse/sync';
 import { reduceToStations } from '../scripts/lib/stops.mjs';
+import { normalizeSncb, canonicalSncbId } from '../scripts/lib/normalize-sncb.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const work = path.join(root, 'build', 'test-stops');
@@ -50,4 +51,20 @@ test('an unexpected stop shape is an error instead of a silent identity change',
   const odd = await copy('odd');
   await writeFile(path.join(odd, 'stops.txt'), `${await readFile(path.join(odd, 'stops.txt'), 'utf8')}ABC,,Odd,,50,4,,,0,,,\n`);
   await assert.rejects(reduceToStations(odd), /seven digits/);
+});
+
+test('normalization preserves trip suffixes, maps the agency alias and rejects namespace collisions', async () => {
+  assert.equal(canonicalSncbId('trip', 'gt:nmbssncb:trip:T123'), 'trip:T123');
+  assert.equal(canonicalSncbId('trip', 'gt:other:trip:T123'), 'gt:other:trip:T123');
+  assert.throws(() => canonicalSncbId('trip', 'gt:nmbssncb:'), /Empty/);
+  const directory = await copy('bmc-agency');
+  await writeFile(path.join(directory, 'agency.txt'), 'agency_id,agency_name\nnmbssncb,NMBS/SNCB\n');
+  await writeFile(path.join(directory, 'routes.txt'), 'route_id,agency_id\ngr:nmbssncb:12,nmbssncb\n');
+  await writeFile(path.join(directory, 'frequencies.txt'), 'trip_id,start_time,end_time,headway_secs\n');
+  await normalizeSncb(directory);
+  assert.equal(await readFile(path.join(directory, 'frequencies.txt'), 'utf8'), 'trip_id,start_time,end_time,headway_secs\n');
+  assert.deepEqual(await csv(directory, 'agency.txt'), [{ agency_id: 'NMBS/SNCB', agency_name: 'NMBS/SNCB', irail_original_agency_id: 'nmbssncb' }]);
+  assert.equal((await csv(directory, 'routes.txt'))[0].agency_id, 'NMBS/SNCB');
+  await writeFile(path.join(directory, 'trips.txt'), 'trip_id\ngt:nmbssncb:same\nsame\n');
+  await assert.rejects(normalizeSncb(directory), /identifier collision.*same/);
 });

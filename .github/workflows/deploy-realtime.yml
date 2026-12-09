@@ -63,5 +63,4 @@ jobs:
           node-version-file: .nvmrc
       # The first cron run happens within a minute of the deploy; allow for a cold edge cache.
       - run: sleep 120
-      - run: node scripts/check-realtime.mjs "https://cdn.routableconnections.com" --summary "$GITHUB_STEP_SUMMARY"
-        continue-on-error: true
+      - run: node scripts/check-realtime.mjs "https://cdn.routableconnections.com" --all --strict --summary "$GITHUB_STEP_SUMMARY"

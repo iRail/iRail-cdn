@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import pkg from 'gtfs-realtime-bindings';
-import { collectMinute, collectOnce, FEED_KEY } from '../src/gtfs-rt/collect.ts';
+import { collectMinute, collectOnce, FEED_KEY, BMC_FEED_KEY, BMC_NORMALIZED_KEY } from '../src/gtfs-rt/collect.ts';
+import { normalizeBmcTripUpdates } from '../src/gtfs-rt/normalize.ts';
 import { readFeedHeader } from '../src/gtfs-rt/header.ts';
 import worker from '../src/gtfs-rt/worker.ts';
 
@@ -189,4 +190,59 @@ test('the live checker reports pass, warn and fail for a served feed', async () 
   assert.ok(stale.some((result) => result.severity === 'fail' && /fresh/.test(result.name)));
   const empty = await checkRealtime('https://cdn.example', { fetcher: async () => new Response('', { status: 404 }), now: () => NOW });
   assert.equal(empty[0].severity, 'fail');
+});
+
+function bmcFeed() {
+  return FeedMessage.encode(FeedMessage.fromObject({
+    header: { gtfsRealtimeVersion: '1.0', incrementality: 0, timestamp: TIMESTAMP },
+    entity: [{ id: 'rt:nmbssncb:trip:T42', tripUpdate: {
+      trip: { tripId: 'gt:nmbssncb:trip:T42', routeId: 'gr:nmbssncb:12', startDate: '20261108', startTime: '24:10:00' },
+      stopTimeUpdate: [{ stopSequence: 4, stopId: 'gs:nmbssncb:8814001_13', arrival: { delay: -120, time: TIMESTAMP + 50 } }],
+    } }],
+  })).finish();
+}
+
+test('BMC companion changes only known ID namespaces, preserving suffixes, signed delays and unknown extensions', () => {
+  const raw = bmcFeed();
+  const extension = Uint8Array.from([0x9a, 0x06, 3, 10, 20, 30]); // unknown length-delimited field 99
+  const input = new Uint8Array([...raw, ...extension]);
+  const normalized = normalizeBmcTripUpdates(input);
+  assert.deepEqual(normalized.subarray(-extension.length), extension);
+  const expected = FeedMessage.decode(raw).toJSON();
+  expected.entity[0].tripUpdate.trip.tripId = 'trip:T42';
+  expected.entity[0].tripUpdate.trip.routeId = '12';
+  expected.entity[0].tripUpdate.stopTimeUpdate[0].stopId = '8814001_13';
+  assert.deepEqual(FeedMessage.decode(normalized).toJSON(), expected);
+  assert.deepEqual(normalizeBmcTripUpdates(normalized), normalized, 'normalization is idempotent');
+  assert.throws(() => normalizeBmcTripUpdates(input.subarray(0, -1)), /exceeds/);
+});
+
+test('BMC raw and companion use separate objects and recover a missing companion on an unchanged snapshot', async () => {
+  const bucket = new FakeBucket();
+  const raw = bmcFeed();
+  const env = environment(bucket, { GTFS_RT_KEY: BMC_FEED_KEY, GTFS_RT_NORMALIZED_KEY: BMC_NORMALIZED_KEY });
+  await collectOnce(env, deps(respond(raw)));
+  assert.deepEqual(Buffer.from(bucket.objects.get(BMC_FEED_KEY).value), Buffer.from(raw));
+  assert.deepEqual(bucket.objects.get(BMC_NORMALIZED_KEY).value, normalizeBmcTripUpdates(raw));
+  bucket.objects.delete(BMC_NORMALIZED_KEY);
+  bucket.writes.length = 0;
+  assert.equal((await collectOnce(env, deps(respond(raw)))).status, 'unchanged');
+  assert.deepEqual(bucket.writes, [BMC_NORMALIZED_KEY]);
+});
+
+test('both upstreams are polled independently; BMC credentials never reach HAFAS', async () => {
+  const bucket = new FakeBucket();
+  const requests = [];
+  const env = environment(bucket, { BMC_GTFS_RT_URL: 'https://bmc.example/feed', BMC_GTFS_RT_TOKEN: 'bmc-secret' });
+  const fetcher = async (url, init) => {
+    requests.push({ host: url.host, headers: init.headers });
+    return respond(url.host === 'bmc.example' ? bmcFeed() : feed())();
+  };
+  await collectMinute(env, NOW, { ...deps(fetcher), sleep: async () => {} });
+  assert.equal(requests.length, 4);
+  assert.deepEqual([...bucket.objects.keys()].sort(), [FEED_KEY, BMC_FEED_KEY, BMC_NORMALIZED_KEY].sort());
+  for (const request of requests) assert.equal(request.headers.get('bmc-partner-key'), request.host === 'bmc.example' ? 'bmc-secret' : null);
+  const failing = async (url) => { if (url.host === 'bmc.example') throw new Error('BMC unavailable'); return respond(feed())(); };
+  await assert.rejects(collectMinute(env, NOW, { ...deps(failing), sleep: async () => {} }), /BMC unavailable/);
+  assert.ok(bucket.objects.has(FEED_KEY), 'a failing BMC source leaves HAFAS available');
 });

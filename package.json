@@ -17,7 +17,7 @@
     "check": "npm run check:planned && npm run check:realtime",
     "typecheck": "tsc -p tsconfig.worker.json",
     "check:realtime": "npm run typecheck && node --test test/gtfs-rt.test.mjs",
-    "check:realtime:live": "node scripts/check-realtime.mjs https://cdn.routableconnections.com"
+    "check:realtime:live": "node scripts/check-realtime.mjs https://cdn.routableconnections.com --all --strict"
   },
   "dependencies": {
     "apache-arrow": "^21.0.0",

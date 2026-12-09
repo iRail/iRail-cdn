@@ -4,6 +4,8 @@ Use the same public IRI for the same entity in Arrow, normalized RIV and GTFS-RT
 
 The shared implementation is [src/iri-strategy.ts](../src/iri-strategy.ts), with convenience methods in [src/identifiers.ts](../src/identifiers.ts) and a complete, executable registry in [config/sources.json](../config/sources.json). The default identity authority is `https://irail.be/id`. Builders and collectors use the same templates and mappings, independent of file partitioning or deployment hostname.
 
+BMC input normalization is specified in [sources.md](sources.md#bmc-identity-migration). It removes only known namespaces before minting and retains raw aliases in enrichment. The identity registry and public `nmbs-sncb` namespace are unchanged; suffixes distinguishing split trips remain part of the key.
+
 ## Identity authorities and delivery URLs
 
 | Setting | Purpose and stability |

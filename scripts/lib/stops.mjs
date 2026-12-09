@@ -1,7 +1,7 @@
 // Reduces the SNCB stop hierarchy to what the routing core needs: one stop per station.
 //
 // The feed has three kinds of stop rows: `S<uic>` parent stations (location_type 1), `<uic>` station-level stops
-// (the only ones stop_times and transfers use) and `<uic>_<platform>` platform stops. Keeping all three in the LC
+// and `<uic>_<platform>` platform stops. BMC stop_times can reference those platform rows. Keeping all three in the LC
 // stops table would give every station three identifiers. Instead the disposable GTFS copy keeps only the
 // station-level stop (its IRI is the iRail station IRI) and the platforms are published separately as
 // `platforms.arrow`, identified as <station IRI>#<platform code>. The archive itself is never modified.
@@ -9,6 +9,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse } from 'csv-parse/sync';
 import { stringify } from 'csv-stringify/sync';
+import { rewriteCsv } from './normalize-sncb.mjs';
 
 const PLATFORM_ID = /^(\d{7})_(.+)$/u;
 const STATION_ID = /^\d{7}$/u;
@@ -38,7 +39,7 @@ export async function reduceToStations(gtfsDir) {
       const station = byId.get(platform[1]);
       if (!station || PLATFORM_ID.test(station.stop_id) || (station.location_type || '0') !== '0') throw new Error(`Platform stop ${stop.stop_id} has no station-level stop ${platform[1]}`);
       platforms.push({
-        stopId: stop.stop_id, stationStopId: platform[1], platformCode: stop.platform_code || platform[2],
+        stopId: stop.irail_original_stop_id || stop.stop_id, stationStopId: platform[1], platformCode: stop.platform_code || platform[2],
         lat: stop.stop_lat === '' ? null : Number(stop.stop_lat), lon: stop.stop_lon === '' ? null : Number(stop.stop_lon),
         wheelchairBoarding: stop.wheelchair_boarding === '' || stop.wheelchair_boarding === undefined ? null : Number(stop.wheelchair_boarding),
       });
@@ -54,17 +55,26 @@ export async function reduceToStations(gtfsDir) {
   if (!stations.length) throw new Error('No station-level stops left after reduction');
   await write(gtfsDir, 'stops.txt', columns, stations);
 
-  const platformIds = new Set(platforms.map((platform) => platform.stopId));
+  const stationIds = new Set(stations.map((stop) => stop.stop_id));
+  const stationOf = (id) => {
+    if (!id) return id;
+    if (!byId.has(id)) throw new Error(`Unknown stop reference ${id}`);
+    const station = parents.has(id) ? id.replace(/^S/u, '') : PLATFORM_ID.exec(id)?.[1] ?? id;
+    if (!stationIds.has(station)) throw new Error(`Unknown station reference ${id}`);
+    return station;
+  };
+  // BMC stop_times uses platform stops; all connection endpoints must join to the station-level core.
+  let remappedStopTimes = 0;
+  await rewriteCsv(gtfsDir, 'stop_times.txt', (row) => {
+    const station = stationOf(row.stop_id);
+    if (station !== row.stop_id) remappedStopTimes++;
+    return { ...row, stop_id: station };
+  });
   // Transfers must reference remaining stops; platform-level and parent-level selectors collapse to their station.
   let remapped = 0;
   const transfersText = await readFile(path.join(gtfsDir, 'transfers.txt'), 'utf8').catch(() => null);
   if (transfersText !== null) {
     const { rows, columns: transferColumns } = await read(gtfsDir, 'transfers.txt');
-    const stationOf = (id) => {
-      if (!id) return id;
-      if (parents.has(id)) return id.replace(/^S/u, '');
-      return platformIds.has(id) ? PLATFORM_ID.exec(id)[1] : id;
-    };
     const merged = new Map();
     for (const row of rows) {
       const next = { ...row, from_stop_id: stationOf(row.from_stop_id), to_stop_id: stationOf(row.to_stop_id) };
@@ -77,5 +87,5 @@ export async function reduceToStations(gtfsDir) {
     await write(gtfsDir, 'transfers.txt', transferColumns, [...merged.values()]);
   }
   platforms.sort((a, b) => (a.stopId < b.stopId ? -1 : 1));
-  return { platforms, dropped: { parents: parents.size, platforms: platforms.length }, stations: stations.length, remappedTransfers: remapped };
+  return { platforms, dropped: { parents: parents.size, platforms: platforms.length }, stations: stations.length, remappedTransfers: remapped, remappedStopTimes };
 }
